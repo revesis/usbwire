@@ -4,18 +4,30 @@
 //! run the usbwire QUIC server in-process over that fd (`--from-fd`). Running
 //! in-process avoids handing the fd across `exec` (Android's ProcessBuilder
 //! closes child fds). Logs go to `<stateDir>/server.log`, which the app tails.
+//!
+//! The native method is bound dynamically in [`JNI_OnLoad`] via
+//! `RegisterNatives`, not by a mangled `Java_*` export. That keeps the exported
+//! symbol package-independent: the app's `applicationId` and UI classes can be
+//! renamed freely without rebuilding this library. The only name pinned into
+//! the `.so` is [`BRIDGE_CLASS`] below (what `FindClass` looks up), so keep that
+//! one small Java class at its stable, library-owned name.
 
+use std::ffi::c_void;
 use std::future::pending;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use jni::JNIEnv;
 use jni::objects::{JClass, JString};
-use jni::sys::jint;
+use jni::sys::{jint, JNI_VERSION_1_6};
+use jni::{JNIEnv, JavaVM, NativeMethod};
 
 use crate::server;
 use crate::state::State;
+
+/// Fully-qualified name of the Java bridge class, in JNI slash form. Stable and
+/// library-owned, deliberately independent of the Android app's `applicationId`.
+const BRIDGE_CLASS: &str = "org/usbwire/Native";
 
 static LOG_GUARD: OnceLock<tracing_appender::non_blocking::WorkerGuard> = OnceLock::new();
 
@@ -31,13 +43,34 @@ fn init_logging(state_dir: &str) {
         .try_init();
 }
 
-/// `Native.startServer(fd, stateDir, listen)` — blocks running the server until
-/// the process ends. Returns 0 on a clean shutdown, negative on error. The app
-/// calls this on a dedicated background thread.
-///
-/// JNI name: package `com.revesis.usbwire`, class `Native`.
+/// Called by the JVM when `System.loadLibrary("usbwire_server")` loads this
+/// library (from `Native`'s static initialiser, so `FindClass` runs with the
+/// app class loader). Binds `org.usbwire.Native.startServer` to [`start_server`]
+/// via `RegisterNatives`, so the export carries no Java package in its name.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_revesis_usbwire_Native_startServer(
+pub extern "system" fn JNI_OnLoad(vm: JavaVM, _reserved: *mut c_void) -> jint {
+    let mut env = match vm.get_env() {
+        Ok(env) => env,
+        Err(_) => return JNI_VERSION_1_6,
+    };
+    let class = match env.find_class(BRIDGE_CLASS) {
+        Ok(class) => class,
+        Err(_) => return JNI_VERSION_1_6, // left unbound -> UnsatisfiedLinkError on call
+    };
+    let methods = [NativeMethod {
+        name: "startServer".into(),
+        sig: "(ILjava/lang/String;Ljava/lang/String;)I".into(),
+        fn_ptr: start_server as *mut c_void,
+    }];
+    let _ = env.register_native_methods(class, &methods);
+    JNI_VERSION_1_6
+}
+
+/// Backing implementation of `Native.startServer(fd, stateDir, listen)` — blocks
+/// running the server until the process ends. Returns 0 on a clean shutdown,
+/// negative on error. The app calls this on a dedicated background thread.
+/// Bound at load time by [`JNI_OnLoad`]; not exported as a `Java_*` symbol.
+unsafe extern "system" fn start_server(
     mut env: JNIEnv,
     _class: JClass,
     fd: jint,
