@@ -1,4 +1,4 @@
-//! Android JNI entry point. The bridge app opens the Proxmark3 with
+//! Android JNI entry point. The bridge app opens a user-chosen USB device with
 //! `UsbManager` (no root), gets its usbdevfs fd from
 //! `UsbDeviceConnection.getFileDescriptor()`, and calls `startServer` here to
 //! run the usbwire QUIC server in-process over that fd (`--from-fd`). Running
@@ -35,9 +35,9 @@ fn init_logging(state_dir: &str) {
 /// the process ends. Returns 0 on a clean shutdown, negative on error. The app
 /// calls this on a dedicated background thread.
 ///
-/// JNI name: package `com.pm3.bridge`, class `Native`.
+/// JNI name: package `com.revesis.usbwire`, class `Native`.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_pm3_bridge_Native_startServer(
+pub extern "system" fn Java_com_revesis_usbwire_Native_startServer(
     mut env: JNIEnv,
     _class: JClass,
     fd: jint,
