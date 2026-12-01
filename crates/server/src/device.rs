@@ -456,9 +456,15 @@ impl OpenDevice {
         let mut endpoints = HashMap::new();
         for intf in cfg.interfaces() {
             let n = intf.interface_number();
-            #[cfg(target_os = "linux")]
+            // Detach any kernel driver already bound to the interface (usb-storage,
+            // usbhid, ...) before claiming it. Android is Linux-kernel but reports
+            // target_os = "android", and `--from-fd` exports devices the Android
+            // system has usually already claimed (a mass-storage stick, a HID
+            // mouse), so it needs the same USBDEVFS_DISCONNECT_CLAIM path as Linux
+            // or claiming fails with EBUSY (errno 16).
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             let claimed = device.detach_and_claim_interface(n).await;
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
             let claimed = device.claim_interface(n).await;
             interfaces.insert(n, claimed.with_context(|| format!("claiming interface {n}"))?);
 
